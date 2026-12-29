@@ -1,8 +1,45 @@
-# import os
+import pandas as pd
 import pytest
 
+from dita.file import mover
 from dita.file.mover import generate_symlinks
 from dita.file.mover import truncate_filename
+
+
+def test_staging_and_genre_checks(tmp_path, monkeypatch):
+    album = tmp_path / "album"
+    album.mkdir()
+    good, bad, unstaged = album / "a.mp3", album / "b.mp3", tmp_path / "c.mp3"
+    for path in (good, bad, unstaged):
+        path.touch()
+    index = tmp_path / "genres.csv"
+    tags = dict(artist="A", album="Test", date="2020", title="Song", tracknumber="01")
+    monkeypatch.setattr(mover, "SOURCE_DIR", str(tmp_path))
+    monkeypatch.setattr(mover, "GENRES_FILE", index)
+    monkeypatch.setattr(mover, "load_staged_dirs", lambda: [str(album)])
+    files = [str(good), str(bad), str(unstaged)]
+    monkeypatch.setattr(mover, "get_audio_files", lambda _: files)
+    monkeypatch.setattr(
+        mover,
+        "file_to_tags",
+        lambda f: dict(tags, genre="Pop" if f == str(bad) else "Jazz"),
+    )
+    batch = mover.Mover(str(tmp_path))
+    assert batch.files == [str(good), str(bad)]
+    with pytest.raises(FileNotFoundError):
+        batch.validate()
+    index.write_text("artist,genre\nA,Jazz\n", encoding="utf-8")
+    batch.validate()
+    assert batch.targets.src.tolist() == [str(good)]
+
+
+def test_genre_library(tmp_path, monkeypatch):
+    path = tmp_path / "genres.csv"
+    monkeypatch.setattr(mover, "GENRES_FILE", path)
+    path.write_text("artist,genre\nA,Jazz\nA,Pop\n", encoding="utf-8")
+    assert mover.load_genres().genre.to_dict() == {"A": "Jazz"}
+    mover.save_genres(pd.DataFrame({"artist": ["B"], "genre": ["Jazz"]}))
+    assert mover.load_genres().genre.to_dict() == {"A": "Jazz", "B": "Jazz"}
 
 
 def test_truncate():

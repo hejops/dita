@@ -8,20 +8,21 @@ from pathlib import Path
 import pandas as pd
 from pyfzf.pyfzf import FzfPrompt
 
-import dita.tag.fix
+from dita.config import CONFIG
+from dita.config import PATH
 from dita.config import QUEUE_FILE
 from dita.config import SOURCE_DIR
 from dita.config import STAGED_FILE
 from dita.config import TARGET_DIR
+from dita.config import load_staged_dirs
 from dita.tag.core import file_to_tags
 from dita.tag.core import front_int
 from dita.tag.core import get_files_tags
 from dita.tag.core import is_ascii
 from dita.tag.core import select_from_list
-from dita.tag.genre import GENRES
-from dita.tag.genre import save_db
 from dita.tag.io import get_audio_files
 from dita.tag.tagger import REQUIRED_FIELDS
+from dita.tag.tagger import Tagger
 from dita.tag.tagger import edit_tag
 from dita.tag.tagger import tags_to_columns
 
@@ -29,6 +30,7 @@ assert TARGET_DIR
 assert SOURCE_DIR
 
 MPV_DIR = f"{os.environ.get('XDG_CONFIG_HOME')}/mpv"
+GENRES_FILE = Path(PATH) / CONFIG["tag"]["genres"]
 
 # https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions
 NTFS_ILLEGALS = r'<>:"/\|?*'
@@ -45,6 +47,19 @@ TAG_FIELDS = [
     "title",
     "tracknumber",
 ]
+
+
+def load_genres() -> pd.DataFrame:
+    """Read the genre index at validation time, before moving or unstaging files."""
+    genres = pd.read_csv(GENRES_FILE, index_col="artist")
+    return genres[~genres.index.duplicated(keep="first")]
+
+
+def save_genres(targets: pd.DataFrame) -> None:
+    if targets.empty:
+        return
+    new = targets[["artist", "genre"]].set_index("artist")
+    pd.concat([load_genres(), new]).to_csv(GENRES_FILE)
 
 
 class Mover:  # {{{
@@ -70,9 +85,8 @@ class Mover:  # {{{
 
         if self.src_dir == SOURCE_DIR:
             # restrict to staged.txt
-            self.files = [
-                f for f in self.files if os.path.dirname(f) in dita.tag.fix.STAGED_DIRS
-            ]
+            staged = set(load_staged_dirs())
+            self.files = [f for f in self.files if os.path.dirname(f) in staged]
 
         if not self.files:
             print("Nothing to move")
@@ -119,13 +133,15 @@ class Mover:  # {{{
             # https://stackoverflow.com/a/14247708
             # https://stackoverflow.com/a/29530601
             "complete fields": ~self.targets[TAG_FIELDS].isna().any(axis=1),
-            "valid genre": self.targets.genre.isin(GENRES),
+            "valid genre": self.targets.genre.isin(load_genres().genre),
             "correct tracknum len": self.targets.tracknumber.str.len() >= 2,
             # "correct date len": self.targets.date.str.len() == 4,
             "ascii artist": self.targets.artist.apply(is_ascii),
             # "valid filename": self.targets.dest != "",
         }
         for name, cond in conditions.items():
+            # Earlier checks may already have removed some of the original rows.
+            cond = cond.loc[self.targets.index]
             fail = self.targets[~cond]
             if not fail.empty:
                 print("Removed", len(fail), "files that do not have", name)
@@ -421,7 +437,7 @@ class Mover:  # {{{
 
             print(self.targets[self.targets.src == files_to_fix[0]].iloc[0].tags)
 
-            dita.tag.fix.Tagger(src_dir_to_fix).repl()
+            Tagger(src_dir_to_fix).repl()
 
             # TODO: tags modified (in file and Tagger), file_to_tags is rerun
             # (in Mover), and then columns regen'd but -still- not reflected in
@@ -684,7 +700,7 @@ def main():
     mvr.queue_new_albums()
 
     if "genre" in mvr.targets:
-        save_db(mvr.targets[["artist", "genre"]].set_index("artist"))
+        save_genres(mvr.targets)
 
     if Path(STAGED_FILE).exists():
         Path(STAGED_FILE).unlink()

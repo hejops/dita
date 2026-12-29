@@ -13,7 +13,7 @@ from typing import Any
 import pandas as pd
 
 import dita.discogs.core as dc
-from dita.discogs import rate
+from dita.discogs import rating
 from dita.discogs.release import is_classical
 from dita.tag.core import eprint
 from dita.tag.core import is_ascii
@@ -143,7 +143,7 @@ class Artist:  # {{{
 
         if "rateable" not in self.releases:
             self.releases["rateable"] = self.releases.apply(
-                lambda x: rate.is_rateable(x, exclude=1),
+                lambda x: rating.is_rateable(x, exclude=1),
                 axis=1,
             )
             self.releases = self.releases[self.releases.rateable.eq(True)]
@@ -316,7 +316,7 @@ class Artist:  # {{{
                 continue
 
             # must be done inside loop, because now full release data is parsed
-            if not rate.is_rateable(pd.Series(rel), exclude=1):
+            if not rating.is_rateable(pd.Series(rel), exclude=1):
                 continue
 
             # filter vinyl with 2 tracks (unlike cds, these are not labeled as
@@ -327,7 +327,7 @@ class Artist:  # {{{
             ):
                 continue
 
-            if rate.rate_release(rel) < 0:
+            if rating.rate_release(rel) < 0:
                 break
 
 

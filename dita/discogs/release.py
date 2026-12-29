@@ -11,16 +11,15 @@ import shlex
 import sys
 from urllib.parse import quote_plus
 
-import numpy as np
 import pandas as pd
 from titlecase import titlecase
 
 import dita.discogs.core as dc
+from dita.discogs.core import get_primary_url
+from dita.discogs.core import get_release_tracklist
 from dita.tag.core import eprint
 from dita.tag.core import extract_year
-from dita.tag.core import fill_tracknum
 from dita.tag.core import is_ascii
-from dita.tag.core import lprint
 from dita.tag.core import open_url
 from dita.tag.core import select_from_list
 from dita.tag.core import tcase_with_exc
@@ -332,85 +331,6 @@ def get_discogs_tags(release: dict) -> pd.DataFrame:  # {{{
 # }}}
 
 
-def get_release_tracklist(release: dict) -> pd.DataFrame:
-    """Process tracklist within a complete Discogs release (not one from under
-    artist releases!). No extra GET required. Uses a two-level loop behind the
-    scenes in order to merge tracks and subtracks, returning a flattened dict.
-    Should always be called by `get_discogs_tags()`.
-
-    Returns:
-        DataFrame -- example:
-    ```
-          tracknumber                    title  dur
-       0           01    Problematic Courtship    0
-       1           02              My Recovery    0
-       2           03   Farewell Ne'er Do Well    0
-    ```
-
-    """
-
-    def expand_subtracks(row: pd.Series) -> pd.Series:
-        if "sub_tracks" in row and isinstance(row.sub_tracks, dict):
-            row.title += f" - {row.sub_tracks['title']}"
-            row.duration = row.sub_tracks["duration"]
-        return row
-
-    # put all dicts (track and subtrack) into df directly, then on operate df
-    # empty tracks https://www.discogs.com/release/6442550
-    df = (
-        pd.DataFrame(release["tracklist"])
-        .replace({"title": {"", np.nan}})
-        .dropna(subset="title")
-    )
-
-    if "sub_tracks" in df.columns:
-        df = (
-            df.explode("sub_tracks")
-            .reset_index(drop=True)
-            .apply(expand_subtracks, axis=1)
-        )
-
-    # https://stackoverflow.com/a/54276300
-
-    ignore_words = ("dvd", "video")
-    df: pd.DataFrame = df[
-        (df.type_ != "heading")
-        # & (df.position.str.split()[0] not in ignore_words)
-        & (
-            df.position.apply(
-                lambda t: not any(w in t.lower() for w in ignore_words if t),
-            )
-        )
-    ]
-
-    df.reset_index(inplace=True)
-    df.index += 1
-    df["tracknumber"] = df.index.map(fill_tracknum)  # index requires map, not apply
-    df["dur"] = df.duration.apply(dc.duration_as_int)
-
-    # detect doubled tracklists (almost always cassette)
-    # TODO: if durations are provided, should check them first
-    # untitled tracks, all different:
-    # https://www.discogs.com/release/16326633
-    # https://www.discogs.com/release/1945094
-
-    titles = df.title.apply(lambda x: x.strip()).to_list()
-    n_titles = len(titles)
-    if (
-        # n_titles > 2
-        # and
-        n_titles % 2 == 0
-        and titles[: n_titles // 2] == titles[n_titles // 2 :]
-        # and all(titles.count(x) % 2 == 0 for x in titles)
-        and all(titles.count(x) == 2 for x in titles)
-    ):
-        lprint("Doubled tracklist detected")
-        df = df[: n_titles // 2]
-
-    # print(df)
-    return df
-
-
 def get_format(release: dict) -> str | None:
     rel = pd.Series(release)
     if "formats" not in rel:
@@ -539,29 +459,6 @@ def get_versions_of_master(
     # df = df.drop(cols_to_drop, axis=1)
 
     return df
-
-
-def get_primary_url(release: pd.Series) -> str:
-    """Get URL for the primary version of a release.
-
-    This uses the `main_release_url` field, which is **only** visible through the
-    API. In most cases, the main release is often the earliest one, but not
-    always. No attempt is made to infer what the 'correct' master release
-    should be.
-    """
-    # master
-    if "main_release_url" in release:
-        return release.main_release_url
-
-    # release with master -- recurse
-    # if master_url := release.master_url:
-    if "master_url" in release:
-        return get_primary_url(pd.Series(dc.d_get(release.master_url)))
-
-    assert "resource_url" in release, release
-
-    # release with no master
-    return release.resource_url
 
 
 # def show_listing(lid: int):

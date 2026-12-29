@@ -15,6 +15,7 @@ import sys
 import time
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import requests
 from titlecase import titlecase
@@ -22,7 +23,9 @@ from titlecase import titlecase
 from dita.config import CONFIG
 from dita.config import PATH
 from dita.tag.core import eprint
+from dita.tag.core import fill_tracknum
 from dita.tag.core import input_with_prefill
+from dita.tag.core import lprint
 
 DISCOGS_CSV = PATH + "/" + CONFIG["discogs"]["database"]
 
@@ -208,6 +211,29 @@ def web_url_to_api(url: str) -> str:
     )
 
 
+def get_primary_url(release: pd.Series) -> str:
+    """Get URL for the primary version of a release.
+
+    This uses the `main_release_url` field, which is **only** visible through the
+    API. In most cases, the main release is often the earliest one, but not
+    always. No attempt is made to infer what the 'correct' master release
+    should be.
+    """
+    # master
+    if "main_release_url" in release:
+        return release.main_release_url
+
+    # release with master -- recurse
+    # if master_url := release.master_url:
+    if "master_url" in release:
+        return get_primary_url(pd.Series(d_get(release.master_url)))
+
+    assert "resource_url" in release, release
+
+    # release with no master
+    return release.resource_url
+
+
 def replace_last(string: str, patt: str, replace: str) -> str:
     """Because str.replace(count=-1) does not do what you think it should do"""
     # https://bytenota.com/python-replace-last-occurrence-of-a-string/
@@ -343,6 +369,85 @@ def duration_as_int(dur: str) -> int:
     return 60 * minute + sec
 
 
+def get_release_tracklist(release: dict) -> pd.DataFrame:
+    """Process tracklist within a complete Discogs release (not one from under
+    artist releases!). No extra GET required. Uses a two-level loop behind the
+    scenes in order to merge tracks and subtracks, returning a flattened dict.
+    Should always be called by `get_discogs_tags()`.
+
+    Returns:
+        DataFrame -- example:
+    ```
+          tracknumber                    title  dur
+       0           01    Problematic Courtship    0
+       1           02              My Recovery    0
+       2           03   Farewell Ne'er Do Well    0
+    ```
+
+    """
+
+    def expand_subtracks(row: pd.Series) -> pd.Series:
+        if "sub_tracks" in row and isinstance(row.sub_tracks, dict):
+            row.title += f" - {row.sub_tracks['title']}"
+            row.duration = row.sub_tracks["duration"]
+        return row
+
+    # put all dicts (track and subtrack) into df directly, then on operate df
+    # empty tracks https://www.discogs.com/release/6442550
+    df = (
+        pd.DataFrame(release["tracklist"])
+        .replace({"title": {"", np.nan}})
+        .dropna(subset="title")
+    )
+
+    if "sub_tracks" in df.columns:
+        df = (
+            df.explode("sub_tracks")
+            .reset_index(drop=True)
+            .apply(expand_subtracks, axis=1)
+        )
+
+    # https://stackoverflow.com/a/54276300
+
+    ignore_words = ("dvd", "video")
+    df: pd.DataFrame = df[
+        (df.type_ != "heading")
+        # & (df.position.str.split()[0] not in ignore_words)
+        & (
+            df.position.apply(
+                lambda t: not any(w in t.lower() for w in ignore_words if t),
+            )
+        )
+    ]
+
+    df.reset_index(inplace=True)
+    df.index += 1
+    df["tracknumber"] = df.index.map(fill_tracknum)  # index requires map, not apply
+    df["dur"] = df.duration.apply(duration_as_int)
+
+    # detect doubled tracklists (almost always cassette)
+    # TODO: if durations are provided, should check them first
+    # untitled tracks, all different:
+    # https://www.discogs.com/release/16326633
+    # https://www.discogs.com/release/1945094
+
+    titles = df.title.apply(lambda x: x.strip()).to_list()
+    n_titles = len(titles)
+    if (
+        # n_titles > 2
+        # and
+        n_titles % 2 == 0
+        and titles[: n_titles // 2] == titles[n_titles // 2 :]
+        # and all(titles.count(x) % 2 == 0 for x in titles)
+        and all(titles.count(x) == 2 for x in titles)
+    ):
+        lprint("Doubled tracklist detected")
+        df = df[: n_titles // 2]
+
+    # print(df)
+    return df
+
+
 def extract_track_artists(
     release: dict,
     require_composer_role: bool = False,
@@ -352,8 +457,6 @@ def extract_track_artists(
     """
     # subtrack could inherit composer from track; but this is not trivial, and
     # i don't think i've ever needed it
-
-    from dita.discogs.release import get_release_tracklist
 
     tracks = get_release_tracklist(release)
     if "extraartists" in tracks and tracks.extraartists.notna().all():
@@ -662,8 +765,6 @@ def search_release(
         # results have information on master_url, but not primary release
         # (master), so 2 GETs required: master result (not release) -> primary
         # url -> primary release
-
-        from dita.discogs.release import get_primary_url
 
         # note: if release is correct, but master isn't (e.g. vinyl), the
         # correct release will be skipped! i don't have a good solution for
