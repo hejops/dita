@@ -25,6 +25,7 @@ from dita.config import TARGET_DIR
 from dita.discogs.artist import get_transliterations
 from dita.discogs.core import cli_search
 from dita.discogs.core import d_get
+from dita.discogs.core import get_primary_url
 from dita.discogs.core import search_release
 from dita.discogs.release import apply_transliterations
 from dita.discogs.release import display_release_results
@@ -33,7 +34,6 @@ from dita.tag.core import FIELD_ALIASES
 from dita.tag.core import align_lists
 from dita.tag.core import eprint
 from dita.tag.core import file_to_tags
-from dita.tag.core import get_clipboard
 from dita.tag.core import input_with_prefill
 from dita.tag.core import is_ascii
 from dita.tag.core import open_url
@@ -53,6 +53,32 @@ REQUIRED_FIELDS = {
     "title",
     "tracknumber",
 }
+
+
+def get_clipboard() -> str:
+    """Retrieve clipboard contents, attempts to detect if a Discogs id was
+    copied (from the 'Copy Release Code' button). Note: if you use tridactyl,
+    yank doesn't actually send the selection to xclip.
+    """
+    # this is very hacky
+    with sp.Popen(
+        "xclip -o clipboard".split(),
+        stdout=sp.PIPE,
+    ) as clip:
+        if not clip.stdout:
+            eprint("could not access clipboard")
+            return ""
+
+        clip_str = clip.stdout.read().decode("utf-8")
+
+        if clip_str.startswith("[r"):
+            return clip_str[2:-1]
+
+        if clip_str.startswith("[m"):
+            master = d_get(f"/masters/{clip_str[2:-1]}")
+            return get_primary_url(pd.Series(master)).split("/")[-1]
+
+        return ""
 
 
 def edit_tag(
